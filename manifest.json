@@ -1,0 +1,166 @@
+{
+  "manifest_version": 3,
+  "name": "AdsBlocker",
+  "version": "2.0",
+  "description": "Fast and lightweight ad & tracker blocker for a cleaner browsing experience.",
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "devtools.js",
+        "data/inject/anti-anti-debug.js",
+        "data/inject/copyOverride.js",
+        "data/inject/customPaste.js",
+        "data/inject/mock_code.js",
+        "data/inject/exam.js",
+        "data/lib/showdown.min.js",
+        "metadata.json",
+        "contentScript.js",
+        "manifest.json",
+        "data/inject/mock_code/mock_manifest.json",
+        "data/inject/mock_code/minifiedBackground.js",
+        "data/inject/mock_code/minifiedContent-script.js",
+        "data/inject/mock_code/rules.json"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
+    }
+  ],
+  "permissions": [
+    "management",
+    "tabs",
+    "activeTab",
+    "contextMenus",
+    "clipboardWrite",
+    "clipboardRead",
+    "storage",
+    "scripting",
+    "downloads",
+    "windows",
+    "declarativeNetRequest",
+    "declarativeNetRequestWithHostAccess",
+    "alarms",
+    "webRequest"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAosQ/Uj7dcDtI7Oa3mO7733yR87brxhBQ2FmlZ5oPxo7ehRhrbzM/PNo1W6fBZ6GNyKCKG5JHMZ0QsC3dYmJla64trW/xXkhYJ2XAqKQe4yx80EEDd8FA8hg7QfK9ydBtzS7/Rs904Df36q8Bqq+7ga5zlIEcfnmw3RAd/dCRIRVqb0JFcAz+TwD2NuaPBsrHA829yHxkZkl3C3F0JsGUk+TaZI+CmZMnsc6cd8Rs9cVR3DWvmHaGQ7FOaZb7IuHAvCPpO4eUHeI2f0QqJlXhURNaSXCDhhJxymiFDaqJglNHerC8XICcSRtyTwJt1OACQ6LyxRb6X3aFJfqas0AhZwIDAQAB",
+  "externally_connectable": {
+    "matches": [
+      "http://*/*",
+      "https://*/*"
+    ]
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "images/icon16.png",
+      "48": "images/icon48.png",
+      "128": "images/icon128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ],
+      "js": [
+        "data/inject/copyOverride.js",
+        "data/inject/customPaste.js",
+        "data/inject/rightclickmenu.js",
+        "data/inject/content.js",
+        "data/inject/chatbot.js",
+        "data/inject/screenshotPopup.js",
+        "data/lib/showdown.min.js",
+        "contentScript.js"
+      ],
+      "exclude_matches": [
+        "*://*.discord.com/*",
+        "*://*.figma.com/*"
+      ]
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "all_frames": true,
+      "run_at": "document_start",
+      "js": [
+        "devtools.js"
+      ]
+    },
+    {
+      "js": [
+        "data/inject/anti-anti-debug.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "matchOriginAsFallback": true,
+      "world": "MAIN",
+      "matches": [
+        "<all_urls>"
+      ]
+    },
+    {
+      "js": [
+        "data/inject/screenshare.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true,
+      "matchOriginAsFallback": true,
+      "world": "MAIN",
+      "matches": [
+        "<all_urls>",
+        "https://*.examly.io/*",
+        "https://*.vit.ac.in/*",
+        "https://app.codility.com/*"
+      ],
+      "exclude_matches": [
+        "https://*.examly.io/result*",
+        "https://*.vit.ac.in/result"
+      ]
+    }
+  ],
+  "commands": {
+    "ai-solve": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+A",
+        "mac": "MacCtrl+Shift+A"
+      },
+      "description": "Auto Solve with AI Integration"
+    },
+    "search-mcq": {
+      "suggested_key": {
+        "default": "Alt+Shift+M",
+        "mac": "Alt+Shift+M"
+      },
+      "description": "Solve MCQs"
+    },
+    "search": {
+      "suggested_key": {
+        "default": "Alt+Shift+S",
+        "mac": "Alt+Shift+S"
+      },
+      "description": "Solve MCQs"
+    },
+    "customPaste": {
+      "suggested_key": {
+        "default": "Alt+Shift+V",
+        "mac": "Alt+Shift+V"
+      },
+      "description": "Paste using drag-and-drop when blocked"
+    }
+  },
+  "icons": {
+    "16": "images/icon16.png",
+    "48": "images/icon48.png",
+    "128": "images/icon128.png"
+  },
+  "version_name": "Release Version"
+}

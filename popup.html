@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NeoExamShield</title>
+    <style>
+        body {
+            position: relative;
+            background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
+            color: #0f172a;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+            width: 260px;
+            margin: 0;
+            padding: 16px 12px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            box-sizing: border-box;
+            overflow: hidden;
+        }
+
+        /* Ambient background shapes for the glass to blur over */
+        body::before {
+            content: '';
+            position: absolute;
+            top: -30px;
+            left: -40px;
+            width: 120px;
+            height: 120px;
+            background: rgba(255, 255, 255, 0.9);
+            border-radius: 50%;
+            z-index: 0;
+            filter: blur(16px);
+        }
+
+        body::after {
+            content: '';
+            position: absolute;
+            bottom: -20px;
+            right: -30px;
+            width: 140px;
+            height: 140px;
+            background: rgba(241, 245, 249, 0.8);
+            border-radius: 50%;
+            z-index: 0;
+            filter: blur(20px);
+        }
+
+        h1 {
+            margin: 0 0 14px 0;
+            text-align: center;
+            font-size: 1.25rem;
+            font-weight: 800;
+            color: #0f172a;
+            z-index: 1;
+            letter-spacing: -0.5px;
+            text-shadow: 0 1px 2px rgba(255, 255, 255, 0.5);
+        }
+
+        .content {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+            width: 100%;
+            z-index: 1;
+            /* White Glass Effect */
+            background: rgba(255, 255, 255, 0.6);
+            backdrop-filter: blur(24px);
+            -webkit-backdrop-filter: blur(24px);
+            border: 1px solid rgba(255, 255, 255, 1);
+            border-radius: 12px;
+            padding: 16px 12px;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.05);
+        }
+
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            gap: 4px;
+        }
+
+        label {
+            font-size: 10px;
+            font-weight: 700;
+            color: #334155;
+            letter-spacing: 0.5px;
+            text-transform: uppercase;
+        }
+
+        select, input {
+            padding: 8px 10px;
+            border: 1px solid rgba(255, 255, 255, 0.8);
+            border-radius: 6px;
+            background-color: rgba(255, 255, 255, 0.8);
+            color: #0f172a;
+            font-size: 12px;
+            width: 100%;
+            font-weight: 600;
+            box-sizing: border-box;
+            font-family: inherit;
+            transition: all 0.3s ease;
+        }
+
+        select option {
+            background-color: #ffffff;
+            color: #0f172a;
+        }
+
+        select:focus, input:focus {
+            outline: none;
+            border-color: #cbd5e1;
+            background-color: #ffffff;
+            box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.9);
+        }
+
+        input::placeholder {
+            color: #94a3b8;
+            font-weight: 500;
+        }
+
+        button {
+            padding: 10px 12px;
+            background: #ffffff;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 800;
+            cursor: pointer;
+            width: 100%;
+            transition: all 0.3s ease;
+            margin-top: 4px;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03);
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        button:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+            background: #f8fafc;
+        }
+
+        button:active {
+            transform: translateY(1px);
+        }
+
+        #save-status {
+            font-size: 11px;
+            color: #0f172a;
+            display: none;
+            text-align: center;
+            margin-top: -4px;
+            font-weight: 700;
+            background: #ffffff;
+            padding: 3px 8px;
+            border-radius: 4px;
+            border: 1px solid #e2e8f0;
+        }
+
+        footer {
+            margin-top: 16px;
+            font-size: 10px;
+            color: #64748b;
+            text-align: center;
+            z-index: 1;
+            letter-spacing: 0.5px;
+            font-weight: 700;
+        }
+        
+        #custom-endpoint-group {
+            display: none;
+        }
+
+        .model-status {
+            font-size: 10px;
+            color: #64748b;
+            font-weight: 600;
+            margin-top: 2px;
+        }
+
+        .model-status.ok {
+            color: #16a34a;
+        }
+
+        .model-status.err {
+            color: #dc2626;
+        }
+
+        #model-name {
+            display: none;
+            margin-top: 4px;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>NeoExamShield</h1>
+    
+    <div class="content">
+        <div class="form-group">
+            <label for="ai-provider">AI Provider</label>
+            <select id="ai-provider">
+                <option value="google">Google (Gemini)</option>
+                <option value="openai">OpenAI (ChatGPT)</option>
+                <option value="anthropic">Anthropic (Claude)</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="custom">Custom Endpoint</option>
+            </select>
+        </div>
+        
+        <div class="form-group" id="custom-endpoint-group">
+            <label for="custom-endpoint">Custom Endpoint URL</label>
+            <input type="url" id="custom-endpoint" placeholder="https://api.example.com/v1/...">
+        </div>
+
+        <div class="form-group">
+            <label for="api-key">API Key</label>
+            <input type="password" id="api-key" placeholder="Enter your API key">
+        </div>
+
+        <div class="form-group">
+            <label for="model-select">Model</label>
+            <select id="model-select">
+                <option value="">Default (Auto)</option>
+                <option value="__manual__">Manual input...</option>
+            </select>
+            <input type="text" id="model-name" placeholder="e.g. gemini-3-flash-preview">
+            <span id="model-status" class="model-status">Enter API key to auto-detect models</span>
+        </div>
+
+        <button id="save-btn">Save Settings</button>
+        <span id="save-status">Settings Saved!</span>
+
+    </div>
+
+    <footer>
+        v2.0 | Custom AI Ready
+    </footer>
+
+    <script src="popup.js"></script>
+</body>
+</html>
