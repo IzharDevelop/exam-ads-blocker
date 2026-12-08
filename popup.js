@@ -13,6 +13,35 @@ document.addEventListener('DOMContentLoaded', async function () {
     let detectTimer = null;
     let latestRequestId = 0;
 
+    // Accepts a base URL ("https://openrouter.ai/api/v1"), a full chat URL, or one that
+    // already contains a version segment. Keeps OpenRouter/9Router style gateways working.
+    function normalizeCustomEndpoint(endpoint, suffix = '/chat/completions') {
+        let cleaned = (endpoint || '').trim().replace(/\/+$/, '');
+        if (!cleaned) return '';
+        if (/\/(chat\/completions|completions|messages)$/.test(cleaned)) {
+            return cleaned.replace(/\/(chat\/completions|completions|messages)$/, suffix);
+        }
+        if (suffix === '/models' && /\/models$/.test(cleaned)) {
+            return cleaned;
+        }
+        cleaned = cleaned.replace(/\/(v\d+)\/\1$/, '/$1');
+        if (!/\/v\d+$/i.test(cleaned)) {
+            cleaned = cleaned.replace(/\/(models|chat)$/i, '') + '/v1';
+        }
+        return cleaned + suffix;
+    }
+
+    // OpenRouter style ids are "vendor/model" and often end in ":free"
+    const OPENROUTER_HOSTS = /(^|\.)(openrouter\.ai|9router\.[a-z]+)$/i;
+
+    function isGatewayEndpoint(endpoint) {
+        try {
+            return OPENROUTER_HOSTS.test(new URL(endpoint).hostname);
+        } catch (e) {
+            return false;
+        }
+    }
+
     function toggleEndpointVisibility() {
         if (aiProviderSelect.value === 'custom') {
             customEndpointGroup.style.display = 'flex';
@@ -99,13 +128,12 @@ document.addEventListener('DOMContentLoaded', async function () {
                 headers = { 'Authorization': `Bearer ${apiKey}` };
                 break;
             case 'custom': {
-                const cleaned = customEndpoint.trim().replace(/\/+$/, '');
-                if (/\/(chat\/completions|completions|messages)$/.test(cleaned)) {
-                    url = cleaned.replace(/\/(chat\/completions|completions|messages)$/, '/models');
-                } else {
-                    url = `${cleaned}/models`;
-                }
-                headers = { 'Authorization': `Bearer ${apiKey}` };
+                url = normalizeCustomEndpoint(customEndpoint, '/models');
+                headers = {
+                    'Authorization': `Bearer ${apiKey}`,
+                    'HTTP-Referer': chrome.runtime.getURL(''),
+                    'X-Title': 'NeoExamShield'
+                };
                 break;
             }
             default:
@@ -148,11 +176,22 @@ document.addEventListener('DOMContentLoaded', async function () {
             });
         } else if (Array.isArray(data.data)) {
             models = data.data
-                .map(m => ({
-                    id: m.id,
-                    label: m.display_name ? `${m.display_name} (${m.id})` : m.id
-                }))
+                .map(m => {
+                    const name = m.display_name || m.name;
+                    return {
+                        id: m.id,
+                        label: name ? `${name} (${m.id})` : m.id
+                    };
+                })
                 .filter(m => m.id);
+
+            if (aiProvider === 'custom' && isGatewayEndpoint(customEndpoint)) {
+                // Free gateway models first, then paid ones, alphabetically inside each group
+                models.sort((a, b) => {
+                    const freeDiff = Number(!/:free$/.test(a.id)) - Number(!/:free$/.test(b.id));
+                    return freeDiff || a.id.localeCompare(b.id);
+                });
+            }
 
             if (aiProvider === 'openai') {
                 const chatModels = models.filter(m => /^(gpt-|o1|o3|o4|chatgpt-)/i.test(m.id));
@@ -217,6 +256,12 @@ document.addEventListener('DOMContentLoaded', async function () {
         } catch (err) {
             if (requestId !== latestRequestId) return;
             populateModelSelect([], preferredModel);
+            if (aiProvider === 'custom') {
+                // Keep the manual field usable: the endpoint may not expose /models
+                modelSelect.value = '__manual__';
+                if (preferredModel) modelNameInput.value = preferredModel;
+                toggleManualModelInput();
+            }
             setModelStatus(`Auto-detect failed: ${err.message}`, 'err');
         }
     }
@@ -230,6 +275,16 @@ document.addEventListener('DOMContentLoaded', async function () {
             detectModels(currentSelection);
         }, 400);
     }
+
+    document.querySelectorAll('.preset-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            aiProviderSelect.value = 'custom';
+            toggleEndpointVisibility();
+            customEndpointInput.value = btn.dataset.endpoint;
+            savedModelName = '';
+            detectModels('');
+        });
+    });
 
     aiProviderSelect.addEventListener('change', () => {
         toggleEndpointVisibility();
@@ -245,7 +300,14 @@ document.addEventListener('DOMContentLoaded', async function () {
         }
     });
 
-    modelSelect.addEventListener('change', toggleManualModelInput);
+    modelSelect.addEventListener('change', () => {
+        if (modelSelect.value === '__manual__') {
+            modelNameInput.placeholder = aiProviderSelect.value === 'custom'
+                ? 'e.g. meta/muse-ember-1.1:free'
+                : 'e.g. gemini-3-flash-preview';
+        }
+        toggleManualModelInput();
+    });
 
     // Load existing settings
     chrome.storage.local.get([

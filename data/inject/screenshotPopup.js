@@ -404,6 +404,18 @@
         }
     }
 
+    // True while this content script belongs to the extension instance that is
+    // still installed. `chrome.runtime.id` disappears once the extension reloads.
+    function isExtensionContextAlive() {
+        try {
+            return Boolean(chrome && chrome.runtime && chrome.runtime.id);
+        } catch (error) {
+            return false;
+        }
+    }
+
+    const STALE_CONTEXT_MESSAGE = 'The extension was reloaded. Please refresh this page, then try the AI screenshot again.';
+
     function triggerScreenshotAI() {
         const now = Date.now();
         if (isCapturing || now - lastTriggerTime < 800) {
@@ -418,16 +430,31 @@
         }
 
         requestAnimationFrame(() => {
+            if (!isExtensionContextAlive()) {
+                isCapturing = false;
+                showResult(false, STALE_CONTEXT_MESSAGE);
+                return;
+            }
+
             try {
-                chrome.runtime.sendMessage({ action: 'captureAndAskAI' }, () => {
+                chrome.runtime.sendMessage({ action: 'captureAndAskAI' }, (response) => {
                     isCapturing = false;
+                    if (!isExtensionContextAlive()) {
+                        showResult(false, STALE_CONTEXT_MESSAGE);
+                        return;
+                    }
                     if (chrome.runtime.lastError) {
                         showResult(false, chrome.runtime.lastError.message);
+                    } else if (response && response.success === false && response.error) {
+                        showResult(false, response.error);
                     }
                 });
             } catch (err) {
                 isCapturing = false;
-                showResult(false, err.message || 'Failed to send capture request.');
+                const invalidated = /context invalidated/i.test(err.message || '');
+                showResult(false, invalidated
+                    ? STALE_CONTEXT_MESSAGE
+                    : (err.message || 'Failed to send capture request.'));
             }
         });
     }
@@ -470,13 +497,19 @@
     }, true);
 
     // Receive status and AI response from background worker
-    chrome.runtime.onMessage.addListener((message) => {
-        if (!message) return;
-        if (message.action === 'screenshotAIStatus' && message.status === 'analyzing') {
-            showLoading();
-        } else if (message.action === 'screenshotAIResult') {
-            isCapturing = false;
-            showResult(message.success, message.success ? message.response : message.error);
+    try {
+        if (chrome && chrome.runtime && chrome.runtime.onMessage) {
+            chrome.runtime.onMessage.addListener((message) => {
+                if (!message) return;
+                if (message.action === 'screenshotAIStatus' && message.status === 'analyzing') {
+                    showLoading();
+                } else if (message.action === 'screenshotAIResult') {
+                    isCapturing = false;
+                    showResult(message.success, message.success ? message.response : message.error);
+                }
+            });
         }
-    });
+    } catch (error) {
+        // Extension reloaded: this instance can no longer receive messages
+    }
 })();

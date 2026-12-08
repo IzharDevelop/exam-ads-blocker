@@ -57,25 +57,66 @@ const getIPs = async () => {
     }
 };
 
-// Fetch IP address for a given domain
-const fetchDomainIp = async (url) => {
+// Hosts that actually run exams. Only these tabs are ever reloaded to re-apply
+// the extension; normal browsing tabs are left untouched.
+const EXAM_HOST_PATTERNS = [
+    /(^|\.)examly\.io$/i,
+    /(^|\.)iamneo\.ai$/i,
+    /(^|\.)vit\.ac\.in$/i,
+    /(^|\.)codility\.com$/i,
+    /(^|\.)hackerrank\.com$/i,
+    /(^|\.)hackerearth\.com$/i,
+    /(^|\.)mettl\.com$/i,
+    /(^|\.)nxtwave\.tech$/i
+];
+
+// Anything the extension cannot (and should not) reload
+function isReloadableTab(tab) {
+    if (!tab || !tab.id || !tab.url) return false;
+    return /^https?:\/\//i.test(tab.url);
+}
+
+function isExamHostname(hostname) {
+    if (!hostname) return false;
+    return EXAM_HOST_PATTERNS.some(pattern => pattern.test(hostname));
+}
+
+function isExamUrl(url) {
+    try {
+        return isExamHostname(new URL(url).hostname);
+    } catch (error) {
+        return false;
+    }
+}
+
+// Fetch every A record for a domain (a single record is not enough: load-balanced
+// hosts answer with a different IP on each query).
+const fetchDomainIps = async (url) => {
     try {
         await getIPs();
-        let hostname = new URL(url).hostname;
+        const hostname = new URL(url).hostname;
 
         // Special case for specific domain
         if (hostname.includes("pscollege841.examly")) {
-            return "34.171.215.232";
+            return ["34.171.215.232"];
         }
         // Query Google DNS API
-        let response = await fetch(`https://dns.google/resolve?name=${hostname}`);
-        let data = await response.json();
+        const response = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(hostname)}`);
+        const data = await response.json();
 
-        let ip = data.Answer?.find(record => record.type === 1)?.data || null;
-        return ip || null;
+        return (data.Answer || [])
+            .filter(record => record.type === 1)
+            .map(record => record.data)
+            .filter(Boolean);
     } catch (error) {
-        throw error;
+        return [];
     }
+};
+
+// Backwards compatible single-IP helper
+const fetchDomainIp = async (url) => {
+    const ips = await fetchDomainIps(url);
+    return ips[0] || null;
 };
 
 async function handleMessage(request, sender, sendResponse) {
@@ -172,9 +213,9 @@ async function handleMessage(request, sender, sendResponse) {
 
 // Handle external messages
 chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => {
-    fetchDomainIp(sender.url)
-        .then(ip => {
-            if (ip && allowedIPs.includes(ip)) {
+    fetchDomainIps(sender.url)
+        .then(ips => {
+            if (ips.some(ip => allowedIPs.includes(ip))) {
                 return handleMessage(request, sender, sendResponse);
             } else {
                 console.log("error");
@@ -188,25 +229,35 @@ chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => 
     return true;
 });
 
-// Check and reload tabs if needed
-chrome.tabs.query({}, async tabs => {
+// Re-apply the extension on exam tabs only. Browsing tabs are never reloaded:
+// an exam tab is reloaded only when it is a whitelisted exam host whose IP is
+// positively NOT in metadata.json. A failed/all-empty lookup is never a reason
+// to reload, and nothing reloads when the IP list itself could not be loaded.
+const reloadExamTabs = async () => {
     await getIPs();
-    for (let tab of tabs) {
-        if (!tab.url) continue;
-        let url = tab.url;
+    if (!Array.isArray(allowedIPs) || allowedIPs.length === 0) {
+        console.warn('[Tab Reload] Allowed IP list unavailable, skipping reload checks');
+        return;
+    }
 
+    const tabs = await chrome.tabs.query({});
+    const examTabs = tabs.filter(tab => isReloadableTab(tab) && isExamUrl(tab.url));
+
+    for (const tab of examTabs) {
         try {
-            let ip = await fetchDomainIp(url);
-            if (!ip || !allowedIPs.includes(ip)) {
+            const ips = await fetchDomainIps(tab.url);
+            if (ips.length && !ips.some(ip => allowedIPs.includes(ip))) {
                 chrome.tabs.reload(tab.id, () => {
                     chrome.runtime.lastError; // Handle any errors silently
                 });
             }
         } catch (error) {
-            // Silently handle errors
+            // Never reload on a lookup failure
         }
     }
-});
+};
+
+reloadExamTabs().catch(() => {});
 
 // Listen for internal messages
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
@@ -370,7 +421,7 @@ chrome.commands.onCommand.addListener((command, tab) => {
         shortcutStates[command] = true; // Mark the shortcut as being processed
 
         if (command === 'ai-solve') {
-            chrome.tabs.sendMessage(tab.id, { action: 'solveIamneoExamly' }).catch(() => {});
+            safeSendMessage(tab.id, { action: 'solveIamneoExamly' });
             shortcutStates[command] = false;
             return;
         }
@@ -793,7 +844,101 @@ async function queryRequest(text, isMCQ = false, isMultipleChoice = false, tabId
         // Ensure we always unblock requests even if something unexpected happens
         unblockRequests();
     }
-}// Helper function to get custom API configuration
+}// Providers that speak the OpenAI-compatible /chat/completions protocol.
+// Custom endpoints (OpenRouter, 9Router, LM Studio, Ollama, vLLM, Groq, Together, ...) use this too.
+const OPENAI_COMPATIBLE_PROVIDERS = new Set(['openai', 'deepseek', 'custom']);
+
+function isOpenAICompatible(provider) {
+    return OPENAI_COMPATIBLE_PROVIDERS.has(provider);
+}
+
+// Accepts a base URL ("https://openrouter.ai/api/v1"), a full chat URL, or one that
+// already contains a version segment (".../api/v1", ".../api/v1/", ".../api/v1/v1").
+function normalizeCustomEndpoint(endpoint, suffix = '/chat/completions') {
+    let cleaned = (endpoint || '').trim().replace(/\/+$/, '');
+    if (!cleaned) return '';
+    if (/\/(chat\/completions|completions|messages)$/.test(cleaned)) {
+        return cleaned.replace(/\/(chat\/completions|completions|messages)$/, suffix);
+    }
+    if (suffix === '/models' && /\/models$/.test(cleaned)) {
+        return cleaned;
+    }
+    // Collapse a duplicated version segment, e.g. /api/v1/v1 -> /api/v1
+    cleaned = cleaned.replace(/\/(v\d+)\/\1$/, '/$1');
+    // Add a version segment only when the base does not already carry one
+    if (!/\/v\d+$/i.test(cleaned)) {
+        cleaned = cleaned.replace(/\/(models|chat)$/i, '') + '/v1';
+    }
+    return cleaned + suffix;
+}
+
+// Optional headers a gateway may use for attribution (OpenRouter / 9Router).
+function getCustomEndpointHeaders(provider, apiKey) {
+    const headers = {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`
+    };
+    if (provider === 'custom' && typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getURL) {
+        headers['HTTP-Referer'] = chrome.runtime.getURL('');
+        headers['X-Title'] = 'NeoExamShield';
+    }
+    return headers;
+}
+
+// Some models on gateways (e.g. "meta/muse-ember-1.1:free" on OpenRouter) are
+// reasoning models: without max_tokens they can stop mid-reasoning and return
+// content: null, which used to surface as "Invalid API response format".
+function getMaxTokensForModel(modelName) {
+    const id = (modelName || '').toLowerCase();
+    // Free gateway models only need enough headroom to finish their reasoning
+    if (/:free$/.test(id)) return 4096;
+    return 8192;
+}
+
+// Gateways reject a max_tokens the account cannot afford. OpenRouter reports the
+// budget one of two ways: "can only afford N", or (after clamping) "maximum cost
+// exceeds your available credits". Returns the new max_tokens to retry with, or 0.
+function getAffordableMaxTokens(detailedInfo, currentMaxTokens) {
+    const info = detailedInfo || '';
+    const affordable = /can only afford (\d+)/i.exec(info);
+    if (affordable) {
+        const value = parseInt(affordable[1], 10);
+        if (value > 0 && (!currentMaxTokens || value < currentMaxTokens)) return value;
+    }
+    if (/maximum cost exceeds your available credits|lower max_tokens/i.test(info)) {
+        return Math.max(256, Math.floor((currentMaxTokens || 0) / 2));
+    }
+    return 0;
+}
+
+// Extract the assistant text from any supported response shape, falling back to
+// a reasoning field instead of returning nothing.
+function extractResponseText(data) {
+    if (!data) return '';
+    const message = data.choices?.[0]?.message || {};
+    const direct =
+        message.content ||
+        data.choices?.[0]?.text ||
+        data.content?.[0]?.text ||
+        data.candidates?.[0]?.content?.parts?.map(p => p.text).filter(Boolean).join('') ||
+        data.output_text ||
+        data.response ||
+        data.text;
+
+    if (typeof direct === 'string' && direct.trim()) return direct;
+
+    // Reasoning models may put their answer here when content is empty
+    const reasoning =
+        message.reasoning ||
+        message.reasoning_content ||
+        data.choices?.[0]?.message?.reasoning_content ||
+        '';
+
+    if (typeof reasoning === 'string' && reasoning.trim()) return reasoning;
+    return '';
+}
+
+// Helper function to get custom API configuration
 async function getCustomAPIConfig() {
     return new Promise((resolve) => {
         chrome.storage.local.get([
@@ -936,7 +1081,7 @@ async function queryCustomAPI(text, isMCQ, isMultipleChoice, config) {
                 };
                 break;
                 
-            case 'custom':
+            case 'custom': {
                 if (!customEndpoint) {
                     return {
                         error: 'Custom endpoint not configured',
@@ -944,16 +1089,16 @@ async function queryCustomAPI(text, isMCQ, isMultipleChoice, config) {
                         detailedInfo: 'Please configure a custom API endpoint in the extension settings.'
                     };
                 }
-                apiUrl = customEndpoint;
-                headers = {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${apiKey}`
-                };
+                apiUrl = normalizeCustomEndpoint(customEndpoint);
+                headers = getCustomEndpointHeaders(aiProvider, apiKey);
                 requestBody = {
                     model: modelName || 'default',
-                    messages: [{ role: 'user', content: prompt }]
+                    messages: [{ role: 'user', content: prompt }],
+                    temperature: 0.7,
+                    max_tokens: getMaxTokensForModel(modelName)
                 };
                 break;
+            }
                 
             default:
                 return {
@@ -963,13 +1108,29 @@ async function queryCustomAPI(text, isMCQ, isMultipleChoice, config) {
                 };
         }
         
-        const response = aiProvider === 'google'
+        let response = aiProvider === 'google'
             ? await fetchGoogleWithFallback(apiKey, headers, requestBody, modelName)
             : await fetch(apiUrl, {
                 method: 'POST',
                 headers: headers,
                 body: JSON.stringify(requestBody)
             });
+
+        // Retry with a lower max_tokens when the gateway says we asked for more than we can afford
+        for (let attempt = 0; attempt < 3 && !response.ok && aiProvider !== 'google'; attempt++) {
+            const retryInfo = await response.clone().json().catch(() => ({}));
+            const affordable = getAffordableMaxTokens(
+                retryInfo.error?.message || retryInfo.message,
+                requestBody.max_tokens
+            );
+            if (!affordable || !requestBody.max_tokens || affordable >= requestBody.max_tokens) break;
+            requestBody.max_tokens = affordable;
+            response = await fetch(apiUrl, {
+                method: 'POST',
+                headers: headers,
+                body: JSON.stringify(requestBody)
+            });
+        }
         
         if (!response.ok) {
             const errorData = await response.json().catch(() => ({}));
@@ -984,27 +1145,10 @@ async function queryCustomAPI(text, isMCQ, isMultipleChoice, config) {
         
         // Extract response based on provider
         let responseText;
-        switch (aiProvider) {
-            case 'openai':
-            case 'deepseek':
-                responseText = data.choices?.[0]?.message?.content;
-                break;
-                
-            case 'anthropic':
-                responseText = data.content?.[0]?.text;
-                break;
-                
-            case 'google':
-                responseText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                break;
-                
-            case 'custom':
-                // Try common response formats
-                responseText = data.choices?.[0]?.message?.content || 
-                              data.content?.[0]?.text || 
-                              data.response || 
-                              data.text;
-                break;
+        if (isOpenAICompatible(aiProvider) || aiProvider === 'google') {
+            responseText = extractResponseText(data);
+        } else if (aiProvider === 'anthropic') {
+            responseText = data.content?.[0]?.text;
         }
         
         if (!responseText) {
@@ -1132,11 +1276,8 @@ async function queryCustomAPIWithImage(prompt, imageDataUrl, config) {
                         detailedInfo: 'Please configure a custom API endpoint in the extension settings.'
                     };
                 }
-                apiUrl = customEndpoint;
-                headers = {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${apiKey}`
-                };
+                apiUrl = normalizeCustomEndpoint(customEndpoint);
+                headers = getCustomEndpointHeaders(aiProvider, apiKey);
                 requestBody = {
                     model: modelName || 'default',
                     messages: [{
@@ -1145,7 +1286,9 @@ async function queryCustomAPIWithImage(prompt, imageDataUrl, config) {
                             { type: 'text', text: prompt },
                             { type: 'image_url', image_url: { url: imageDataUrl } }
                         ]
-                    }]
+                    }],
+                    temperature: 0.4,
+                    max_tokens: getMaxTokensForModel(modelName)
                 };
                 break;
 
@@ -1157,13 +1300,29 @@ async function queryCustomAPIWithImage(prompt, imageDataUrl, config) {
                 };
         }
 
-        const response = aiProvider === 'google'
+        let response = aiProvider === 'google'
             ? await fetchGoogleWithFallback(apiKey, headers, requestBody, modelName)
             : await fetch(apiUrl, {
                 method: 'POST',
                 headers,
                 body: JSON.stringify(requestBody)
             });
+
+        // Retry with a lower max_tokens when the gateway says we asked for more than we can afford
+        for (let attempt = 0; attempt < 3 && !response.ok && aiProvider !== 'google'; attempt++) {
+            const retryInfo = await response.clone().json().catch(() => ({}));
+            const affordable = getAffordableMaxTokens(
+                retryInfo.error?.message || retryInfo.message,
+                requestBody.max_tokens
+            );
+            if (!affordable || !requestBody.max_tokens || affordable >= requestBody.max_tokens) break;
+            requestBody.max_tokens = affordable;
+            response = await fetch(apiUrl, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(requestBody)
+            });
+        }
 
         if (!response.ok) {
             const errorData = await response.json().catch(() => ({}));
@@ -1176,23 +1335,10 @@ async function queryCustomAPIWithImage(prompt, imageDataUrl, config) {
 
         const data = await response.json();
         let responseText;
-        switch (aiProvider) {
-            case 'openai':
-            case 'deepseek':
-                responseText = data.choices?.[0]?.message?.content;
-                break;
-            case 'anthropic':
-                responseText = data.content?.[0]?.text;
-                break;
-            case 'google':
-                responseText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                break;
-            case 'custom':
-                responseText = data.choices?.[0]?.message?.content ||
-                    data.content?.[0]?.text ||
-                    data.response ||
-                    data.text;
-                break;
+        if (isOpenAICompatible(aiProvider) || aiProvider === 'google') {
+            responseText = extractResponseText(data);
+        } else if (aiProvider === 'anthropic') {
+            responseText = data.content?.[0]?.text;
         }
 
         if (!responseText) {
@@ -1241,6 +1387,44 @@ async function makeAuthenticatedRequest(url, method, token, body = null) {
     return fetch(url, options);
 }
 
+// chrome.tabs.sendMessage() returns a Promise in MV3, but a bare .catch() swallows
+// real failures and an invalidated extension context throws synchronously. These
+// helpers are safe in both the promise and the callback form.
+const isInvalidatedContext = (error) =>
+    /context invalidated|message port closed|receiving end does not exist|null/i.test(
+        (error && error.message) || String(error || '')
+    );
+
+function safeSendMessage(tabId, message) {
+    return new Promise((resolve) => {
+        try {
+            const result = chrome.tabs.sendMessage(tabId, message, () => {
+                void chrome.runtime.lastError; // Tab gone or no content script
+                resolve(null);
+            });
+            if (result && typeof result.then === 'function') {
+                result.then(() => resolve(null)).catch(() => resolve(null));
+            }
+        } catch (error) {
+            resolve(null);
+        }
+    });
+}
+
+// Report a failure back to the page. If the page's content script belongs to an
+// older extension instance, say so instead of surfacing "Extension context invalidated".
+function reportScreenshotError(tabId, errorMsg) {
+    const invalidated = isInvalidatedContext(errorMsg);
+    return safeSendMessage(tabId, {
+        action: 'screenshotAIResult',
+        success: false,
+        error: invalidated
+            ? 'The extension was reloaded. Please refresh this tab, then try the AI screenshot again.'
+            : errorMsg,
+        needsReload: invalidated
+    });
+}
+
 // Listen for screenshot capture + AI analysis requests
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message && message.action === 'captureAndAskAI') {
@@ -1254,11 +1438,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
             if (!canMakeRequest()) {
                 const msg = 'Please wait for your previous request to complete.';
-                chrome.tabs.sendMessage(tabId, {
-                    action: 'screenshotAIResult',
-                    success: false,
-                    error: msg
-                }).catch(() => {});
+                await reportScreenshotError(tabId, msg);
                 sendResponse({ success: false, error: msg });
                 return;
             }
@@ -1269,10 +1449,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 const imageDataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
 
                 // Notify content script to show loading modal after capture completes
-                chrome.tabs.sendMessage(tabId, {
+                await safeSendMessage(tabId, {
                     action: 'screenshotAIStatus',
                     status: 'analyzing'
-                }).catch(() => {});
+                });
 
                 const screenshotPrompt = 'Analyze this screenshot carefully. If there is a question (MCQ, coding problem, or short answer), provide the direct, accurate answer or solution clearly and concisely.';
                 const customAPIConfig = await getCustomAPIConfig();
@@ -1314,12 +1494,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     }
                 }
 
-                chrome.tabs.sendMessage(tabId, {
+                await safeSendMessage(tabId, {
                     action: 'screenshotAIResult',
                     success: Boolean(resultText),
                     response: resultText,
                     error: errorMsg
-                }).catch(() => {});
+                });
 
                 sendResponse({
                     success: Boolean(resultText),
@@ -1328,11 +1508,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 });
             } catch (err) {
                 const errorMsg = err.message || 'Failed to capture or analyze screenshot.';
-                chrome.tabs.sendMessage(tabId, {
-                    action: 'screenshotAIResult',
-                    success: false,
-                    error: errorMsg
-                }).catch(() => {});
+                await reportScreenshotError(tabId, errorMsg);
                 sendResponse({ success: false, error: errorMsg });
             } finally {
                 unblockRequests();
@@ -1380,13 +1556,12 @@ async function fetchAvailableModels(config) {
                 if (!customEndpoint) {
                     return { success: false, error: 'Custom endpoint URL is required.', models: [] };
                 }
-                const cleaned = customEndpoint.trim().replace(/\/+$/, '');
-                if (/\/(chat\/completions|completions|messages)$/.test(cleaned)) {
-                    url = cleaned.replace(/\/(chat\/completions|completions|messages)$/, '/models');
-                } else {
-                    url = `${cleaned}/models`;
-                }
+                url = normalizeCustomEndpoint(customEndpoint, '/models');
                 headers = { 'Authorization': `Bearer ${apiKey}` };
+                if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getURL) {
+                    headers['HTTP-Referer'] = chrome.runtime.getURL('');
+                    headers['X-Title'] = 'NeoExamShield';
+                }
                 break;
             }
 
@@ -2703,27 +2878,25 @@ async function checkAndHandleSessionExpiration() {
                 // Clear all auth data and custom API keys
                 await chrome.storage.local.remove(['accessToken', 'refreshToken', 'loggedIn', 'username', 'loginTimestamp', 'stealth', 'useCustomAPI', 'aiProvider', 'customEndpoint', 'customAPIKey', 'customModelName']);
 
-                // Refresh all tabs to apply logout state
+                // Notify tabs about the logout without reloading them: the tabs that
+                // need the new state (exam tabs) are handled by reloadExamTabs().
                 chrome.tabs.query({}, function(tabs) {
                     tabs.forEach(tab => {
-                        // First notify tabs about session expiration
+                        if (!tab.id) return;
                         try {
-                            chrome.tabs.sendMessage(tab.id, {
-                                    action: 'sessionExpired'
-                                })
-                                .catch(() => {}); // Ignore errors for tabs that can't receive messages
+                            const pending = chrome.tabs.sendMessage(tab.id, {
+                                action: 'sessionExpired'
+                            });
+                            if (pending && typeof pending.catch === 'function') {
+                                pending.catch(() => {}); // Tabs without a content script
+                            }
                         } catch (err) {
                             // Ignore errors
                         }
-
-                        // Then refresh all tabs
-                        try {
-                            chrome.tabs.reload(tab.id);
-                        } catch (err) {
-                            // Ignore errors if tab can't be reloaded
-                        }
                     });
                 });
+
+                await reloadExamTabs();
             }
         }
     } catch (error) {

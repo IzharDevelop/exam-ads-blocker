@@ -175,6 +175,37 @@
             display: none;
         }
 
+        .endpoint-presets {
+            display: flex;
+            gap: 6px;
+            margin-top: 6px;
+        }
+
+        .preset-btn {
+            flex: 1;
+            padding: 5px 8px;
+            font-size: 11px;
+            font-weight: 700;
+            border-radius: 4px;
+            border: 1px solid #cbd5e1;
+            background: #f8fafc;
+            color: #334155;
+            cursor: pointer;
+            transition: background 0.15s ease;
+        }
+
+        .preset-btn:hover {
+            background: #e2e8f0;
+        }
+
+        .hint {
+            display: block;
+            font-size: 10px;
+            color: #64748b;
+            font-weight: 600;
+            margin-top: 4px;
+        }
+
         .model-status {
             font-size: 10px;
             color: #64748b;
@@ -214,7 +245,11 @@
         
         <div class="form-group" id="custom-endpoint-group">
             <label for="custom-endpoint">Custom Endpoint URL</label>
-            <input type="url" id="custom-endpoint" placeholder="https://api.example.com/v1/...">
+            <input type="url" id="custom-endpoint" placeholder="https://openrouter.ai/api/v1">
+            <div class="endpoint-presets">
+                <button type="button" class="preset-btn" data-endpoint="https://openrouter.ai/api/v1">OpenRouter</button>
+            </div>
+            <span class="hint">Any OpenAI-compatible endpoint (base URL or full /chat/completions).</span>
         </div>
 
         <div class="form-group">
